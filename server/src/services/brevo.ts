@@ -1,3 +1,4 @@
+import { makePdf } from '../../../shared/pdf.js';
 import type { Answers } from '../../../shared/form.js';
 import { renderMail, type MailConfig } from './mail.js';
 import { project } from '../../../shared/project.js';
@@ -14,15 +15,22 @@ export class DeliveryError extends Error {
   }
 }
 
-export async function sendSubmission(config: MailConfig & { apiKey: string }, answers: Answers, submissionId: string, fetcher: typeof fetch = fetch, form: ProjectConfig = project) {
+export async function sendSubmission(config: MailConfig & { apiKey: string }, answers: Answers, submissionId: string, fetcher: typeof fetch = fetch, form: ProjectConfig = project, pages?: string[]) {
   const mail = renderMail(answers, new Date(), form);
   let response: Response;
   try {
+    let attachment;
+    if (pages) {
+      const bytes = await makePdf(pages,form.formTitle);
+      let data = '';
+      for (let i=0; i<bytes.length; i+=8192) data += String.fromCharCode(...bytes.subarray(i,i+8192));
+      attachment = [{name:'Nexora-Answers.pdf',content:btoa(data)}];
+    }
     response = await fetcher(BREVO_ENDPOINT, {
       method: 'POST', redirect: 'error',
       headers: { 'api-key': config.apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
-        sender: { email: config.from, name: 'NEXORA' },
+        attachment, sender: { email: config.from, name: 'NEXORA' },
         to: config.recipients.map(email => ({ email })),
         subject: mail.subject, htmlContent: mail.html, textContent: mail.text,
         headers: { idempotencyKey: submissionId },

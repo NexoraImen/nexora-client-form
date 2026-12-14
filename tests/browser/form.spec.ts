@@ -1,3 +1,4 @@
+import { sendSubmission } from '../../server/src/services/brevo';
 import { test, expect } from '@playwright/test';
 import { questions, CONFIRMATION, SUCCESS } from '../../shared/questionnaire';
 
@@ -36,17 +37,28 @@ test('validation, conditional other, review, edit, failed send and retry preserv
   await page.getByRole('button', { name: 'ثبت و ارسال پاسخ‌ها' }).click();
   await expect(page.locator('#confirmation')).toBeFocused();
   await page.getByLabel(CONFIRMATION).check();
+  const downloaded = page.waitForEvent('download');
   let attempts = 0; const ids: string[] = [];
   await page.route('**/api/submit', async route => {
-    const p = route.request().postDataJSON(); ids.push(p.submissionId); expect(p.answers.goals_other).toBe('هدف تکمیلی');
+    const p = route.request().postDataJSON(); expect(p.pages.length).toBeGreaterThan(1); ids.push(p.submissionId); expect(p.answers.goals_other).toBe('هدف تکمیلی');
+    if (attempts) {
+      await sendSubmission({from:'sender@example.com',recipients:['test@example.com'],apiKey:'mock'},p.answers,p.submissionId,async (_,init) => {
+        const payload = JSON.parse(String(init?.body));
+        expect(payload.attachment[0].content.startsWith('JVBER')).toBe(true);
+        return Response.json({messageId:'mock'},{status:201});
+      },undefined,p.pages);
+    }
     attempts++;
     await route.fulfill({ status: attempts === 1 ? 502 : 200, contentType: 'application/json', body: JSON.stringify(attempts === 1 ? { message: 'ارسال ایمیل انجام نشد. دوباره تلاش کنید.' } : { ok: true, message: SUCCESS }) });
   });
   await page.getByRole('button', { name: 'ثبت و ارسال پاسخ‌ها' }).click();
-  await expect(page.getByRole('alert')).toContainText('ارسال ایمیل انجام نشد');
+  await expect(page.getByRole('alert')).toContainText('ارسال ایمیل انجام نشد',{timeout:15000});
   await expect(page.getByText('هدف تکمیلی', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'ثبت و ارسال پاسخ‌ها' }).click();
-  await expect(page.getByRole('status')).toContainText(SUCCESS);
+  await expect(page.getByRole('status')).toContainText(SUCCESS,{timeout:15000});
+  const pdf = await downloaded;
+  expect(pdf.suggestedFilename()).toBe('Nexora-Answers.pdf');
+  if (process.env.SAMPLE_PDF) await pdf.saveAs(process.env.SAMPLE_PDF);
   expect(ids[0]).toBe(ids[1]);
   expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length }))).toEqual({ local: 0, session: 0 });
 });

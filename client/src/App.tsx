@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CONFIRMATION, SUCCESS, answerText, type Answers } from '../../shared/form';
 import { project } from '../../shared/project';
@@ -6,6 +7,24 @@ import { createAnswersSchema } from '../../shared/validation';
 import { QuestionField } from './components/QuestionField';
 
 const fa = (n: number) => new Intl.NumberFormat('fa-IR').format(n);
+const localPdf = import.meta.env.MODE === 'pages';
+const pdfName = 'Nexora-Answers.pdf';
+
+function SharePdf({ file }: { file: File }) {
+  const [fallback, setFallback] = useState(false);
+  const data = { files: [file] };
+  if (fallback || !navigator.share || !navigator.canShare?.(data)) {
+    return <p>برای اشتراک‌گذاری، فایل دانلودشده را در پیام‌رسان یا ایمیل پیوست کنید.</p>;
+  }
+  async function share() {
+    try {
+      await navigator.share(data);
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) setFallback(true);
+    }
+  }
+  return <button type="button" className="secondary-button" onClick={share}>اشتراک‌گذاری PDF</button>;
+}
 function Arrow() { return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6" /></svg>; }
 function Brand() { return <a href="#" className="brand" aria-label="نکسورا، ابتدای صفحه" dir="ltr"><svg viewBox="0 0 32 32" width="30" height="30" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true"><path d="M6 26V6l20 20V6" /></svg><span>NEXORA</span></a>; }
 
@@ -16,6 +35,30 @@ export default function App({ config = project }: { config?: ProjectConfig } = {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [mode, setMode] = useState<'form' | 'review' | 'success'>('form');
   const [confirmed, setConfirmed] = useState(false);
+  const [pdf, setPdf] = useState<File>();
+  const [url, setUrl] = useState('');
+  const [pdfError, setPdfError] = useState(false);
+  const link = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (!pdf) return;
+    const href = URL.createObjectURL(pdf);
+    setUrl(href);
+    return () => URL.revokeObjectURL(href);
+  }, [pdf]);
+  useEffect(() => {
+    if (url) link.current?.click();
+  }, [url]);
+  function prepareDownload(blob: Blob) {
+    setPdf(new File([blob], pdfName, { type: 'application/pdf' }));
+    if (!localPdf) setAnswers({});
+  }
+  async function download() {
+    setPdfError(false);
+    try {
+      const { report } = await import('./report');
+      prepareDownload((await report(config, answers)).blob);
+    } catch { setPdfError(true); }
+  }
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState('');
   const [active, setActive] = useState(sections[0].id);
@@ -51,6 +94,7 @@ export default function App({ config = project }: { config?: ProjectConfig } = {
     setAnswers(result.data); setErrors({}); setFailure(''); setMode('review');
   }
   function edit(section?: string) {
+    setUrl(''); setPdf(undefined);
     setMode('form'); setConfirmed(false); setFailure('');
     requestAnimationFrame(() => { const element = document.getElementById(section || sections[0].id); element?.scrollIntoView({ block: 'start' }); element?.querySelector<HTMLElement>('input, textarea')?.focus({ preventScroll: true }); });
   }
@@ -59,11 +103,24 @@ export default function App({ config = project }: { config?: ProjectConfig } = {
     if (!confirmed) { setFailure('لطفاً صحت پاسخ‌ها را تأیید کنید.'); document.getElementById('confirmation')?.focus(); return; }
     busy.current = true; setLoading(true); setFailure('');
     try {
+      const file = await import('./report').then(m => m.report(config, answers)).catch(() => null);
+      if (import.meta.env.MODE === 'pages') {
+        if (!file) {
+          setFailure('ساخت فایل PDF انجام نشد. پاسخ‌ها حفظ شده‌اند. اتصال اینترنت را بررسی کنید و دوباره تلاش کنید.');
+          return;
+        }
+        prepareDownload(file.blob);
+        setMode('success');
+        return;
+      }
+      const pages = file && file.pages.length <= 40 && file.blob.size < 5400000 ? file.pages : undefined;
       const response = await fetch('/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answers, confirmed, website: website.current?.value || '', submissionId: submissionId.current }), signal: AbortSignal.timeout(60000) });
+        body: JSON.stringify({ pages, answers, confirmed, website: website.current?.value || '', submissionId: submissionId.current }), signal: AbortSignal.timeout(60000) });
       const data = await response.json().catch(() => null);
       if (!response.ok || data?.ok !== true) throw new Error(data?.message || 'ارسال انجام نشد. لطفاً دوباره تلاش کنید.');
-      setMode('success'); setAnswers({});
+      setMode('success');
+      if (file) prepareDownload(file.blob);
+      else void download();
     } catch (e) { setFailure(e instanceof Error && e.name !== 'TypeError' && e.name !== 'TimeoutError' ? e.message : 'ارتباط با سرور برقرار نشد. پاسخ‌ها حفظ شده‌اند؛ اتصال اینترنت را بررسی و دوباره تلاش کنید.'); }
     finally { busy.current = false; setLoading(false); }
   }
@@ -73,24 +130,52 @@ export default function App({ config = project }: { config?: ProjectConfig } = {
     <main id="main" className="page">
       <div className="intro">
         <h1 ref={titleRef} tabIndex={-1}>{mode === 'review' ? 'مرور و تأیید پاسخ‌ها' : mode === 'success' ? 'از همراهی شما سپاسگزاریم' : config.formTitle}</h1>
-        <p>{mode === 'form' ? config.formDescription : mode === 'review' ? 'پاسخ‌ها را مرور کنید. برای اصلاح هر بخش، گزینهٔ ویرایش را انتخاب کنید.' : 'پاسخ‌های شما در اختیار تیم NEXORA قرار گرفت.'}</p>
+        <p>{mode === 'form' ? config.formDescription : mode === 'review' ? 'پاسخ‌ها را مرور کنید. برای اصلاح هر بخش، گزینهٔ ویرایش را انتخاب کنید.' : localPdf ? 'برای تکمیل فرایند، فایل PDF را برای تیم نکسورا بفرستید.' : 'پاسخ‌های شما در اختیار تیم NEXORA قرار گرفت.'}</p>
         <div className="project">{config.projectIcon === 'scales' && <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M12 3v17M5 20h14M4 7h16M6 7l-3 7h6L6 7Zm12 0-3 7h6l-3-7Z" /></svg>}<span>{config.projectName}</span></div>
       </div>
-      {mode === 'success' ? <div className="success-box" role="status"><svg width="48" height="48" viewBox="0 0 48 48" fill="none" aria-hidden="true"><circle cx="24" cy="24" r="21" stroke="currentColor" strokeWidth="2" /><path d="m14 24 7 7 14-15" stroke="currentColor" strokeWidth="2" /></svg><h2>پاسخ‌ها با موفقیت ارسال شد</h2><p>{SUCCESS}</p></div> : <div className={`layout ${mode === 'review' ? 'review-layout' : ''}`}>
+      {mode === 'success' ? <div className="success-box" role="status"><svg width="48" height="48" viewBox="0 0 48 48" fill="none" aria-hidden="true"><circle cx="24" cy="24" r="21" stroke="currentColor" strokeWidth="2" /><path d="m14 24 7 7 14-15" stroke="currentColor" strokeWidth="2" /></svg>
+        <h2>{localPdf ? 'فایل پاسخ‌ها آماده است' : 'پاسخ‌ها با موفقیت ارسال شد'}</h2>
+        <p>{localPdf ? 'فایل روی دستگاه شما ساخته شد. پاسخ‌ها به‌صورت خودکار ارسال نمی‌شوند. اگر دانلود شروع نشد، از دکمهٔ زیر استفاده کنید.' : SUCCESS}</p>
+        {url && pdf ? <>
+          <div className="pdf-actions">
+            <a ref={link} href={url} className="primary-button" download={pdfName}>دانلود دوباره پاسخ‌ها (PDF)</a>
+            {localPdf && <SharePdf file={pdf} />}
+          </div>
+          {localPdf && <button type="button" className="text-button" onClick={() => edit()}>ویرایش پاسخ‌ها</button>}
+        </>
+          : pdfError ? <button className="primary-button" onClick={download}>تلاش دوباره برای ساخت PDF</button>
+          : <p>در حال آماده‌سازی فایل PDF…</p>}</div> : <div className={`layout ${mode === 'review' ? 'review-layout' : ''}`}>
         {mode === 'form' && <aside className="sidebar"><nav aria-label="بخش‌های پرسش‌نامه"><p className="nav-title">بخش‌های پرسش‌نامه</p>{sections.map(s => <a key={s.id} href={`#${s.id}`} aria-current={active === s.id ? 'location' : undefined}>{s.title}<span aria-hidden="true" className="nav-dot" /></a>)}</nav><div className="progress-info"><span>{fa(completed)} از {fa(sections.length)} بخش تکمیل شده</span><progress value={completed} max={sections.length} aria-label="بخش‌های تکمیل‌شده" /><p>پاسخ‌ها تا زمانی که این صفحه باز است حفظ می‌شوند.</p></div></aside>}
         <form noValidate onSubmit={e => { e.preventDefault(); if (mode === 'form') review(); else void submit(); }} className="questionnaire" aria-busy={loading}>
           <div className="honeypot" aria-hidden="true"><label htmlFor="website">Website</label><input id="website" ref={website} name="website" tabIndex={-1} autoComplete="off" /></div>
-          {mode === 'form' && <div className="form-note"><span>فیلدهای دارای <b className="required">*</b> الزامی هستند.</span>{config.selectionHint && <span>{config.selectionHint}</span>}</div>}
+          {mode === 'form' && <div className="form-note">
+            {localPdf && <span className="pdf-notice">در پایان، فایل PDF پاسخ‌ها را دانلود کنید و برای تیم نکسورا بفرستید. با بستن یا بارگذاری مجدد صفحه، پاسخ‌ها پاک می‌شوند.</span>}
+            <span>فیلدهای دارای <b className="required">*</b> الزامی هستند.</span>{config.selectionHint && <span>{config.selectionHint}</span>}</div>}
           {mode === 'form' && Object.keys(errors).length > 0 && <div className="error-banner" role="alert">لطفاً {fa(Object.keys(errors).length)} پاسخ مشخص‌شده را تکمیل یا اصلاح کنید.</div>}
-          {sections.map(s => <section key={s.id} id={s.id} className={`question-section ${s.layout === 'rows' ? 'compact-section' : ''}`}>
-            <div className="section-heading"><div><h2>{s.title}</h2>{mode === 'form' && <p>{s.description}</p>}</div>{mode === 'review' && <button type="button" className="text-button" onClick={() => edit(s.id)} disabled={loading}>ویرایش</button>}</div>
+          {sections.map((s,i) => <section key={s.id} id={s.id} className={`question-section ${s.layout === 'rows' ? 'compact-section' : ''}`}>
+            <div className="section-heading"><div><h2><span className="index" aria-hidden="true">{fa(i+1)}</span>{s.title}</h2>{mode === 'form' && <p>{s.description}</p>}</div>{mode === 'review' && <button type="button" className="text-button" onClick={() => edit(s.id)} disabled={loading}>ویرایش</button>}</div>
             {mode === 'form' ? <div className="fields grid grid-cols-1 md:grid-cols-2">{visibleQuestions(s, answers).map(q => <QuestionField key={q.id} question={q} answers={answers} error={errors[q.id]} onChange={change} />)}</div>
               : <dl className="review-answers">{visibleQuestions(s, answers).map(q => <div key={q.id}><dt>{q.label}</dt><dd dir="auto">{answerText(answers[q.id])}</dd></div>)}</dl>}
           </section>)}
           <div className="form-actions">
             {mode === 'review' && <label className="confirmation"><input id="confirmation" type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} disabled={loading} /><span>{CONFIRMATION}</span></label>}
             {failure && <p className="error-banner" role="alert">{failure}</p>}
-            <div className="action-row"><div><h3>{mode === 'form' ? 'یک نگاه نهایی، پیش از ارسال' : 'آمادهٔ ارسال پاسخ‌ها هستید؟'}</h3><p>{mode === 'form' ? 'در صفحهٔ بعد می‌توانید تمام پاسخ‌ها را بررسی و ویرایش کنید.' : 'پس از تأیید، پاسخ‌ها برای تیم NEXORA ایمیل می‌شوند.'}</p></div><div className="buttons">{mode === 'review' && <button className="secondary-button" type="button" disabled={loading} onClick={() => edit()}>بازگشت به فرم</button>}<button className="primary-button" type="submit" disabled={loading}>{loading ? 'در حال ارسال پاسخ‌ها…' : mode === 'form' ? 'مرور و تأیید پاسخ‌ها' : 'ثبت و ارسال پاسخ‌ها'}{!loading && <Arrow />}</button></div></div>
+            <div className="action-row">
+              <div>
+                <h3>{mode === 'form' ? 'مرور نهایی پاسخ‌ها' : localPdf ? 'دریافت فایل پاسخ‌ها' : 'آمادهٔ ارسال پاسخ‌ها هستید؟'}</h3>
+                <p>{mode === 'form' ? 'در صفحهٔ بعد می‌توانید تمام پاسخ‌ها را بررسی و ویرایش کنید.' : localPdf
+                  ? 'پس از تأیید، فایل PDF روی دستگاه شما دانلود می‌شود. لطفاً آن را برای تیم نکسورا بفرستید.'
+                  : 'پس از تأیید، پاسخ‌ها برای تیم NEXORA ایمیل می‌شوند و فایل PDF شما دانلود می‌شود.'}</p>
+              </div>
+              <div className="buttons">
+                {mode === 'review' && <button className="secondary-button" type="button" disabled={loading} onClick={() => edit()}>بازگشت به فرم</button>}
+                <button className="primary-button" type="submit" disabled={loading}>
+                  {loading ? (localPdf ? 'در حال ساخت PDF…' : 'در حال ارسال پاسخ‌ها…')
+                    : mode === 'form' ? 'مرور و تأیید پاسخ‌ها' : localPdf ? 'تأیید و دانلود PDF' : 'ثبت و ارسال پاسخ‌ها'}
+                  {!loading && <Arrow />}
+                </button>
+              </div>
+            </div>
           </div>
         </form>
       </div>}

@@ -25,7 +25,7 @@ function json(body: unknown, status = 200, extra: Record<string, string> = {}) {
   return Response.json(body, { status, headers: { ...securityHeaders, 'Cache-Control': 'no-store', ...extra } });
 }
 async function readBody(request: Request) {
-  if (Number(request.headers.get('Content-Length')) > MAX_BODY) throw new RangeError();
+  if (Number(request.headers.get('Content-Length')) > 8 * 1024 * 1024) throw new RangeError();
   const reader = request.body?.getReader();
   if (!reader) throw new SyntaxError();
   let size = 0; const chunks: Uint8Array[] = [];
@@ -34,7 +34,7 @@ async function readBody(request: Request) {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_BODY) { await reader.cancel(); throw new RangeError(); }
+      if (size > 8 * 1024 * 1024) { await reader.cancel(); throw new RangeError(); }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -83,6 +83,16 @@ export function createWorker(fetcher: typeof fetch = fetch, now: () => number = 
         if (input && typeof input === 'object' && 'submissionId' in input && typeof input.submissionId === 'string') {
           input.submissionId = input.submissionId.trim().toLowerCase();
         }
+        let pages: string[] | undefined;
+        if (input && typeof input === 'object' && 'pages' in input) {
+          const value = input.pages;
+          if (!Array.isArray(value) || !value.length || value.length > 40 ||
+              value.some(p => typeof p !== 'string' || !p.startsWith('/9j/') || !/^[A-Za-z0-9+/]+=*$/.test(p)))
+            return json({message:'صفحه نامعتبر است.'},400);
+          pages = value;
+          delete input.pages;
+        }
+        if (new TextEncoder().encode(JSON.stringify(input)).length > MAX_BODY) return json({message:'حجم پاسخ‌ها زیاد است.'},413);
         const parsed = submissionSchema.safeParse(input);
         if (!parsed.success) return json({ message: 'لطفاً پاسخ‌های مشخص‌شده را بررسی کنید.', errors: Object.fromEntries(parsed.error.issues.map(i => [String(i.path.at(-1)), i.message])) }, 400);
         let config;
@@ -103,7 +113,7 @@ export function createWorker(fetcher: typeof fetch = fetch, now: () => number = 
         }
         entry.busy = true;
         try {
-          await sendSubmission(config, answers, submissionId, fetcher, form);
+          await sendSubmission(config, answers, submissionId, fetcher, form, pages);
           entry.accepted = true;
           return json({ ok: true, message: SUCCESS });
         } catch (error) {

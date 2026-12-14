@@ -26,11 +26,17 @@ export function createDevelopmentProxy(target = DEV_WORKER_ORIGIN) {
   return { target, changeOrigin: true, configure };
 }
 
-export default defineConfig(({ command, isPreview }) => ({
+export default defineConfig(({ command, isPreview, mode }) => ({
   root: 'client',
+  optimizeDeps: { include: ['pdf-lib'] },
   plugins: [react(), tailwindcss(), {
     name: 'nexora-project-metadata',
-    transformIndexHtml: html => transformProjectMetadata(html),
+    transformIndexHtml(html) {
+      const output = transformProjectMetadata(html);
+      if (mode !== 'pages' || command !== 'build') return output;
+      return output.replace('<head>', `<head>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; img-src 'self' data:" />`);
+    },
   }],
   build: { outDir: '../dist/client', emptyOutDir: true },
   server: command === 'serve' && !isPreview ? { proxy: { '/api': createDevelopmentProxy() } } : undefined,
